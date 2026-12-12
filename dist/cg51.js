@@ -235,15 +235,19 @@ export default function createPlugin(hg) {
     return items;
   }
 
-  async function listPage(url, ctx) {
-    const html = await fetchText(url, ctx);
-    const items = cardsFrom(html);
-    if (!items.length) pluginError(hg, 'UPSTREAM_CHANGED', '51吃瓜列表格式無效');
+  function nextPageURL(html, url) {
     const relNext = regexExec(/<link\s+rel="next"\s+href="([^"]+)"/i, html)?.[0]
       || regexExec(/<link\s+href="([^"]+)"\s+rel="next"/i, html)?.[0]
       || regexExec(/<a\b[^>]*rel="next"[^>]*href="([^"]+)"/i, html)?.[0]
       || regexExec(/<a\b[^>]*href="([^"]+)"[^>]*rel="next"/i, html)?.[0] || '';
-    return { items, hasMore: !!relNext, nextUrl: resolveURL(relNext, url) };
+    return resolveURL(relNext, url);
+  }
+
+  async function listPage(url, ctx) {
+    const html = await fetchText(url, ctx);
+    const items = cardsFrom(html);
+    if (!items.length) pluginError(hg, 'UPSTREAM_CHANGED', '51吃瓜列表格式無效');
+    return { items, nextUrl: nextPageURL(html, url) };
   }
 
   async function resolveStream(id, ctx) {
@@ -322,17 +326,27 @@ export default function createPlugin(hg) {
           ? stored
           : SITE + '/category/' + category.id + '/';
         const result = await listPage(url, ctx);
-        const next = result.hasMore && result.nextUrl ? JSON.stringify({ categoryId: category.id, next: result.nextUrl }) : null;
+        const next = result.nextUrl ? JSON.stringify({ categoryId: category.id, next: result.nextUrl }) : null;
         return { items: result.items, next, total: result.items.length };
       }
     },
     search: {
-      async search({ query }, ctx) {
+      async search({ query, cursor }, ctx) {
         const keyword = truncate(query, 80);
         if (!keyword) return { items: [], next: null };
-        const html = await fetchText(SITE + '/?s=' + encodeURIComponent(keyword), ctx);
+        let state = {};
+        if (cursor) { try { state = JSON.parse(cursor); } catch { pluginError(hg, 'INVALID_ARGUMENT', '分頁游標無效'); } }
+        const stored = text(state?.next);
+        const url = state?.keyword === keyword && stored.startsWith(SITE + '/')
+          ? stored
+          : SITE + '/?s=' + encodeURIComponent(keyword);
+        const html = await fetchText(url, ctx);
         const items = cardsFrom(html);
-        return { items, next: null, total: items.length };
+        const nextUrl = items.length ? nextPageURL(html, url) : '';
+        const next = nextUrl.startsWith(SITE + '/') && nextUrl !== url
+          ? JSON.stringify({ keyword, next: nextUrl })
+          : null;
+        return { items, next };
       }
     },
     media: {

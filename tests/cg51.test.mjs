@@ -67,10 +67,33 @@ test('home builds three section rows', async () => {
   assert.equal(result.items[0].items[0].id, 'cg51:285657');
 });
 
-test('search returns parsed cards', async () => {
-  const { host } = hostFor([[/\/\?s=/, () => page(html)]]);
-  const result = await plugin(host).search.search({ query: '測試' }, context());
-  assert.equal(result.items[0].id, 'cg51:285657');
+test('search follows the advertised next page without reporting the page size as total', async () => {
+  const query = '測試';
+  const nextPath = '/search/' + encodeURIComponent(query) + '/2/';
+  const { host, requests } = hostFor([
+    [/^\/\?s=/, () => page(html.replace('/category/wpcz/page/2/', nextPath))],
+    [new RegExp(`^${nextPath}$`), () => page(html.replace(/^<link[^>]+>/, '').replaceAll('285657', '285658'))],
+  ]);
+  const source = plugin(host);
+  const first = await source.search.search({ query }, context());
+  assert.deepEqual(first.items.map(item => item.id), ['cg51:285657']);
+  assert.ok(first.next);
+  assert.equal(first.total, undefined);
+  const second = await source.search.search({ query, cursor: first.next }, context());
+  assert.deepEqual(second.items.map(item => item.id), ['cg51:285658']);
+  assert.equal(second.next, null);
+  await source.search.search({ query: '另一個詞', cursor: first.next }, context());
+  assert.deepEqual(requests.map(request => request.url), [
+    'https://51cg1.com/?s=' + encodeURIComponent(query),
+    'https://51cg1.com' + nextPath,
+    'https://51cg1.com/?s=' + encodeURIComponent('另一個詞'),
+  ]);
+});
+
+test('search with no results succeeds and does not follow an unrelated pagination link', async () => {
+  const { host } = hostFor([[/^\/\?s=/, () => page('<link rel="next" href="/search/none/2/">')]]);
+  const result = await plugin(host).search.search({ query: 'none' }, context());
+  assert.deepEqual(result, { items: [], next: null });
 });
 
 test('detail and playback resolve HLS from data-config', async () => {
